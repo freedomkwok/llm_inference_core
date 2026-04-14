@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "llm-inference-core"
+version = "0.1.0"
+description = "Reusable OpenAI and Langfuse inference wrapper."
+readme = "README.md"
+requires-python = ">=3.11"
+classifiers = [
+    "License :: OSI Approved :: Apache Software License",
+    "License :: OSI Approved :: MIT License",
+]
+dependencies = [
+    "langfuse",
+    "openai",
+    "pydantic>=2",
+    "pydantic-settings",
+    "tenacity",
+]
+
+[project.optional-dependencies]
+test = [
+    "pytest>=8",
+]
+
+[tool.setuptools]
+include-package-data = true
+
+[tool.setuptools.package-data]
+llm_inference_core = ["py.typed"]
+
+[tool.setuptools.packages.find]
+exclude = ["tests*"]

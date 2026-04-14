@@ -1,0 +1,112 @@
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from openai import AsyncOpenAI
+from pydantic import BaseModel
+
+from llm_inference_core.config import InferenceCoreSettings
+from llm_inference_core.project_context import ProjectContext
+from llm_inference_core.providers.base import InferenceProvider
+from llm_inference_core.providers.utils.chatgpt_utils import openai_retry
+from llm_inference_core.providers.utils.inference_utils import (
+    build_openai_common_input,
+    extract_usage,
+    normalize_model_parameters,
+)
+
+logger = logging.getLogger(__name__)
+
+
+class FreeformOutput(BaseModel):
+    text: str
+
+
+class ChatGPTClient(InferenceProvider):
+    """OpenAI Responses API wrapper with optional Langfuse tracing."""
+
+    def __init__(
+        self,
+        provider_name: str = "openai",
+        langfuse: Any = None,
+        settings: InferenceCoreSettings | None = None,
+        project_context: ProjectContext | None = None,
+        client: AsyncOpenAI | None = None,
+        **_: Any,
+    ) -> None:
+        super().__init__(
+            provider_name=provider_name,
+            langfuse=langfuse,
+            settings=settings,
+            project_context=project_context,
+        )
+        api_key = self.settings.openai_api_key or None
+        self.client = client or AsyncOpenAI(api_key=api_key, base_url=self.settings.openai_base_url or "https://api.openai.com/v1")
+
+    def format_request(
+        self,
+        payload: dict[str, Any],
+    ) -> tuple[str, list[dict[str, Any]], type[BaseModel] | None, dict[str, Any]]:
+        model_name = str(payload.get("model_name") or self.settings.openai_model)
+        model_parameters = normalize_model_parameters(payload.get("model_parameters") or {})
+
+        raw_output_format = payload.get("output_format")
+        if raw_output_format is None:
+            output_format: type[BaseModel] | None = None
+        elif isinstance(raw_output_format, type) and issubclass(raw_output_format, BaseModel):
+            output_format = raw_output_format
+        else:
+            raise TypeError("output_format must be a Pydantic BaseModel type or None.")
+
+        raw_common_input = payload.get("common_input")
+        if isinstance(raw_common_input, list):
+            common_input = raw_common_input
+        else:
+            common_input = build_openai_common_input(
+                system_prompt=payload.get("system_prompt"),
+                inputs=payload.get("inputs", payload.get("inputs")),
+                user_request_prompt=payload.get("user_request_prompt", payload.get("user_prompt")),
+            )
+
+        if not common_input:
+            raise ValueError("No valid conversation input found for OpenAI request.")
+
+        return model_name, common_input, output_format, model_parameters
+
+    @openai_retry(logger)
+    async def _run_provider_infer_with_response(
+        self,
+        *,
+        model_name: str,
+        common_input: list[dict[str, Any]],
+        output_format: type[BaseModel] | None,
+        model_parameters: dict[str, Any],
+    ) -> tuple[BaseModel, Any]:
+        if output_format is None:
+            response = await self.client.responses.create(
+                model=model_name,
+                instructions="",
+                input=common_input,
+                **model_parameters,
+            )
+            parsed: BaseModel = FreeformOutput.model_validate({"text": response.output_text})
+            return parsed, response
+
+        response = await self.client.responses.parse(
+            model=model_name,
+            instructions="",
+            text_format=output_format,
+            input=common_input,
+            **model_parameters,
+        )
+        parsed = response.output_parsed
+        if parsed is None:
+            raise ValueError("OpenAI response was not parseable to requested format.")
+        return parsed, response
+
+    def _extract_usage(self, response: Any) -> dict[str, int] | None:
+        return extract_usage(response)
+
+    async def close(self) -> None:
+        await self.client.close()
