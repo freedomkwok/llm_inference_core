@@ -24,6 +24,9 @@ dependencies = [
 test = [
     "pytest>=8",
 ]
+zep = [
+    "zep-cloud>=2.0.0",
+]
 
 [tool.setuptools]
 include-package-data = true

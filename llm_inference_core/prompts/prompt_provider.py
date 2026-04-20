@@ -49,7 +49,7 @@ def _normalize_project_id(value: str | None) -> str | None:
 
 def is_prompt_versioning(*, settings: InferenceCoreSettings | None = None) -> bool:
     resolved_settings = _resolve_settings(settings)
-    backend = _normalize_backend(resolved_settings.prompt_backend)
+    backend = _normalize_backend(resolved_settings.prompt_label_config.prompt_backend)
     return backend in {"langfuse", "lanfuse"}
 
 
@@ -201,9 +201,9 @@ class LangfusePromptProvider(PromptProvider):
             )
 
         if client is None:
-            public_key = os.getenv("LANGFUSE_PUBLIC_KEY", self.settings.langfuse_public_key)
-            secret_key = os.getenv("LANGFUSE_SECRET_KEY", self.settings.langfuse_secret_key)
-            host = os.getenv("LANGFUSE_BASE_URL", self.settings.langfuse_base_url)
+            public_key = os.getenv("LANGFUSE_PUBLIC_KEY", self.settings.langfuse_config.langfuse_public_key)
+            secret_key = os.getenv("LANGFUSE_SECRET_KEY", self.settings.langfuse_config.langfuse_secret_key)
+            host = os.getenv("LANGFUSE_BASE_URL", self.settings.langfuse_config.langfuse_base_url)
             parsed = urlparse(host or "")
             has_valid_host = bool(parsed.scheme in {"http", "https"} and parsed.netloc)
             self._configured = bool(public_key and secret_key and has_valid_host)
@@ -244,11 +244,11 @@ class LangfusePromptProvider(PromptProvider):
         if not self._configured or self.client is None or self.retriever is None:
             raise RuntimeError("Langfuse prompt provider is not configured")
 
-        cache_ttl_seconds = int(self.settings.prompt_cache_ttl_seconds)
+        cache_ttl_seconds = int(self.settings.prompt_label_config.prompt_cache_ttl_seconds)
         project_miss_ttl_seconds = int(
-            getattr(self.settings, "prompt_project_miss_ttl_seconds", 1800)
+            getattr(self.settings.prompt_label_config, "prompt_project_miss_ttl_seconds", 1800)
         )
-        effective_label = normalize_label(label or self.settings.prompt_label)
+        effective_label = normalize_label(label or self.settings.prompt_label_config.prompt_label)
         effective_project_id = self._effective_project_id(project_id)
         return self.retriever.get(
             name=name,
@@ -270,7 +270,7 @@ class LangfusePromptProvider(PromptProvider):
         **vars: Any,
     ) -> PromptFetchResult:
         prompt_name = name.replace(".md", "").strip("/")
-        effective_label = normalize_label(label or self.settings.prompt_label)
+        effective_label = normalize_label(label or self.settings.prompt_label_config.prompt_label)
         content = self.get(
             name,
             label=label,
@@ -353,7 +353,11 @@ class FallbackPromptProvider(PromptProvider):
     ) -> PromptFetchResult:
         requested_label = normalize_label(label)
         primary_settings = getattr(self.primary, "settings", None)
-        default_label = normalize_label(getattr(primary_settings, "prompt_label", PRODUCTION_LABEL))
+        default_label = PRODUCTION_LABEL
+        if primary_settings is not None and hasattr(primary_settings, "prompt_label_config"):
+            default_label = normalize_label(
+                getattr(primary_settings.prompt_label_config, "prompt_label", PRODUCTION_LABEL)
+            )
         label_candidates = build_label_fallback_candidates(
             requested_label=requested_label,
             default_label=default_label,
@@ -432,8 +436,8 @@ def make_prompt_provider(
     resolved_settings = _resolve_settings(settings)
     resolved_project_context = project_context or ProjectContext.from_settings(settings=resolved_settings)
     resolved_policy = policy or DefaultPromptRetrievalPolicy()
-    backend = _normalize_backend(resolved_settings.prompt_backend)
-    prompts_root = str(prompts_dir or resolved_settings.prompt_base_dir)
+    backend = _normalize_backend(resolved_settings.prompt_label_config.prompt_backend)
+    prompts_root = str(prompts_dir or resolved_settings.prompt_label_config.prompt_base_dir)
     cache_key = _build_provider_cache_key(
         backend=backend,
         prompts_root=prompts_root,

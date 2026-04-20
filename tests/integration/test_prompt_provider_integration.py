@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from llm_inference_core.config import InferenceCoreSettings
+from llm_inference_core.config import InferenceCoreSettings, PromptLabelConfig
 from llm_inference_core.project_context import ProjectContext
 from llm_inference_core.prompts.prompt_provider import (
     FallbackPromptProvider,
@@ -129,9 +129,11 @@ def test_langfuse_provider_project_scope_falls_back_to_global() -> None:
         }
     )
     settings = InferenceCoreSettings(
-        prompt_backend="langfuse",
-        prompt_label="medical",
-        prompt_cache_ttl_seconds=0,
+        prompt_label_config=PromptLabelConfig(
+            prompt_backend="langfuse",
+            prompt_label="medical",
+            prompt_cache_ttl_seconds=0,
+        ),
     )
     context = ProjectContext(
         project_name="demo-project",
@@ -164,10 +166,12 @@ def test_make_prompt_provider_uses_file_fallback_when_langfuse_misses(tmp_path: 
     (tmp_path / "my_prompt").write_text("local-fallback", encoding="utf-8")
 
     settings = InferenceCoreSettings(
-        prompt_backend="langfuse",
-        prompt_base_dir=str(tmp_path),
-        prompt_label="production",
-        prompt_cache_ttl_seconds=0,
+        prompt_label_config=PromptLabelConfig(
+            prompt_backend="langfuse",
+            prompt_base_dir=str(tmp_path),
+            prompt_label="production",
+            prompt_cache_ttl_seconds=0,
+        ),
     )
     context = ProjectContext(
         project_name="demo-project",

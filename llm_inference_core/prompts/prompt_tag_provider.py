@@ -20,10 +20,10 @@ class PromptTagProvider:
         settings: InferenceCoreSettings | None = None,
     ) -> None:
         self.settings = settings or _default_settings()
-        self.tag_file = Path(tag_file or self.settings.prompt_tag_file)
+        self.tag_file = Path(tag_file or self.settings.prompt_label_config.prompt_tag_file)
 
     def get_tag_id(self, intent: str) -> str:
-        if self.settings.prompt_tag_source != "local":
+        if self.settings.prompt_label_config.prompt_tag_source != "local":
             return f"mock-tag-{intent}"
         if not self.tag_file.exists():
             return "mock-tag-v1"

@@ -17,17 +17,23 @@ class _FakeUsage:
 
 
 class _FakeResponse:
-    output_text = "integration-ok"
-    usage = _FakeUsage()
-    model = "gpt-integration"
-    cost = None
+    def __init__(self, *, output_text: str = "integration-ok") -> None:
+        self.output_text = output_text
+        self.usage = _FakeUsage()
+        self.model = "gpt-integration"
+        self.cost = None
 
 
 class _FakeResponsesApi:
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+
     async def create(self, **_: Any) -> _FakeResponse:
+        self.calls.append(dict(_))
         return _FakeResponse()
 
     async def parse(self, **_: Any) -> _FakeResponse:
+        self.calls.append(dict(_))
         return _FakeResponse()
 
 
@@ -78,11 +84,11 @@ def _write_env_file(path: Path) -> None:
     path.write_text(
         "\n".join(
             [
-                "OPENAI_MODEL=gpt-4.1-mini",
-                "INFERENCE_PROJECT_NAME=shared-backend-a",
-                "LANGFUSE_PUBLIC_KEY=pk-test",
-                "LANGFUSE_SECRET_KEY=sk-test",
-                "LANGFUSE_BASE_URL=http://localhost:3000",
+                "INFERENCE_CONFIG__OPENAI_MODEL=gpt-4.1-mini",
+                "INFERENCE_CONFIG__INFERENCE_PROJECT_NAME=shared-backend-a",
+                "LANGFUSE_CONFIG__LANGFUSE_PUBLIC_KEY=pk-test",
+                "LANGFUSE_CONFIG__LANGFUSE_SECRET_KEY=sk-test",
+                "LANGFUSE_CONFIG__LANGFUSE_BASE_URL=http://localhost:3000",
             ]
         )
         + "\n",
@@ -100,7 +106,7 @@ def test_integration_load_env_into_project_context(tmp_path: Path) -> None:
         metadata={"project_stage": "integration"},
     )
 
-    assert settings.openai_model == "gpt-4.1-mini"
+    assert settings.inference_config.openai_model == "gpt-4.1-mini"
     assert context.project_name == "shared-backend-a"
     assert context.langfuse_public_key == "pk-test"
     assert context.trace_metadata()["project_stage"] == "integration"
@@ -155,3 +161,49 @@ def test_integration_infer_uses_project_context_for_trace_and_logs(
     assert updates
     assert updates[-1]["usage_details"]["total"] == 17
     assert "project=shared-backend-a model usage tokens total=17" in caplog.text
+
+
+def test_integration_infer_append_only_conversation_id_mode() -> None:
+    settings = InferenceCoreSettings()
+    context = ProjectContext.from_settings(settings=settings)
+    fake_openai_client = _FakeOpenAIClient()
+    provider = ChatGPTClient(
+        settings=settings,
+        project_context=context,
+        client=fake_openai_client,
+    )
+
+    first_result = asyncio.run(
+        provider.infer(
+            {
+                "trace_name": "append_turn_1",
+                "conversation_id": "conv-123",
+                "system_prompt": "You are concise.",
+                "user_message": "Hello there",
+                "metadata": {"conversation_id": "conv-123"},
+            }
+        )
+    )
+    second_result = asyncio.run(
+        provider.infer(
+            {
+                "trace_name": "append_turn_2",
+                "conversation_id": "conv-123",
+                "user_message": "Can you continue?",
+                "metadata": {"conversation_id": "conv-123"},
+            }
+        )
+    )
+
+    assert first_result.text == "integration-ok"
+    assert second_result.text == "integration-ok"
+    assert len(fake_openai_client.responses.calls) == 2
+
+    first_input = fake_openai_client.responses.calls[0]["input"]
+    second_input = fake_openai_client.responses.calls[1]["input"]
+    assert [item["role"] for item in first_input] == ["system", "user"]
+    # System prompt is applied per-request (not persisted as part of history),
+    # so turn 2 without a system_prompt yields [user, assistant, user].
+    assert [item["role"] for item in second_input] == ["user", "assistant", "user"]
+    assert second_input[1]["content"][0]["text"] == "integration-ok"
+    assert second_input[2]["content"][0]["text"] == "Can you continue?"

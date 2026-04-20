@@ -24,14 +24,14 @@ class ProjectContext:
         project_name: str | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> ProjectContext:
-        resolved_name = (project_name or settings.inference_project_name).strip()
+        resolved_name = (project_name or settings.inference_config.inference_project_name).strip()
         if not resolved_name:
             resolved_name = "default-project"
         return cls(
             project_name=resolved_name,
-            langfuse_public_key=settings.langfuse_public_key,
-            langfuse_secret_key=settings.langfuse_secret_key,
-            langfuse_base_url=settings.langfuse_base_url,
+            langfuse_public_key=settings.langfuse_config.langfuse_public_key,
+            langfuse_secret_key=settings.langfuse_config.langfuse_secret_key,
+            langfuse_base_url=settings.langfuse_config.langfuse_base_url,
             metadata=dict(metadata or {}),
         )
 
@@ -73,12 +73,12 @@ def resolve_langfuse_client(
         if context_client is not None:
             return context_client
 
-    if settings.langfuse_public_key and settings.langfuse_secret_key:
+    if settings.langfuse_config.langfuse_public_key and settings.langfuse_config.langfuse_secret_key:
         from langfuse import Langfuse
 
         return Langfuse(
-            public_key=settings.langfuse_public_key,
-            secret_key=settings.langfuse_secret_key,
-            host=settings.langfuse_base_url,
+            public_key=settings.langfuse_config.langfuse_public_key,
+            secret_key=settings.langfuse_config.langfuse_secret_key,
+            host=settings.langfuse_config.langfuse_base_url,
         )
     return None

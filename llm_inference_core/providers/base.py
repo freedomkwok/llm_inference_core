@@ -12,6 +12,15 @@ from uuid import uuid4
 
 from pydantic import BaseModel
 
+from llm_inference_core.conversation_store import (
+    ConversationMessage,
+    ConversationStore,
+    ConversationStoreType,
+    InMemoryLRUConversationStore,
+    ReMeConversationStore,
+    ZepCloudConversationStore,
+    text_message,
+)
 from llm_inference_core.config import InferenceCoreSettings
 from llm_inference_core.observability import run_with_langfuse_trace
 from llm_inference_core.project_context import (
@@ -21,6 +30,14 @@ from llm_inference_core.project_context import (
 
 logger = logging.getLogger(__name__)
 SENSITIVE_METADATA_KEYWORDS = ("api_key", "apikey", "token", "secret", "password", "authorization")
+
+
+class _ConversationRequestState(BaseModel):
+    conversation_id: str
+    common_input: list[ConversationMessage]
+    user_message: ConversationMessage
+    user_name: str | None = None
+    max_history_messages: int | None = None
 
 
 class InferenceProvider(ABC):
@@ -33,6 +50,7 @@ class InferenceProvider(ABC):
         langfuse: Any = None,
         settings: InferenceCoreSettings | None = None,
         project_context: ProjectContext | None = None,
+        conversation_store: ConversationStore | None = None,
     ) -> None:
         self.provider_name = provider_name
         self.settings = settings or InferenceCoreSettings()
@@ -42,6 +60,7 @@ class InferenceProvider(ABC):
             project_context=self.project_context,
             settings=self.settings,
         )
+        self.conversation_store = conversation_store or self._build_conversation_store_from_settings()
 
     @abstractmethod
     def format_request(
@@ -62,7 +81,8 @@ class InferenceProvider(ABC):
         """Run provider inference and return (parsed_output, provider_response)."""
 
     async def infer(self, payload: dict[str, Any]) -> BaseModel:
-        model_name, common_input, output_format, model_parameters = self.format_request(payload)
+        prepared_payload, conversation_state = self._prepare_payload_for_conversation(payload)
+        model_name, common_input, output_format, model_parameters = self.format_request(prepared_payload)
         resolved_trace_name = str(payload.get("trace_name") or "generation")
         langfuse_type = str(payload.get("langfuse_type") or "generation")
         trace_id = self._normalize_optional_str(payload.get("trace_id"))
@@ -70,7 +90,7 @@ class InferenceProvider(ABC):
             payload.get("parent_span_id") or payload.get("parent_observation_id")
         )
         capture_examples_enabled = bool(
-            payload.get("capture_examples", self.settings.example_capture_inputs)
+            payload.get("capture_examples", self.settings.log_config.example_capture_inputs)
         )
         capture_root_override = payload.get("capture_conversation_examples_path")
         capture_target_path: Path | None = None
@@ -108,6 +128,7 @@ class InferenceProvider(ABC):
             usage = self._extract_usage(response)
             if usage:
                 observation.update(usage_details=usage)
+                
             self._log_generation_success(
                 usage=usage,
                 request_metadata=sanitized_request_metadata,
@@ -130,9 +151,13 @@ class InferenceProvider(ABC):
             trace_id=trace_id,
             parent_span_id=parent_span_id,
             on_success=_on_trace_success,
+            flush_on_exit=True,
         )
 
         parsed, _ = result
+        if conversation_state is not None:
+            self._persist_conversation_state(conversation_state=conversation_state, parsed_output=parsed)
+            
         if capture_examples_enabled and capture_target_path is not None:
             await self._capture_conversation_example(
                 trace_name=resolved_trace_name,
@@ -217,7 +242,7 @@ class InferenceProvider(ABC):
         trace_name: str,
         capture_root_override: str | None = None,
     ) -> Path:
-        capture_root = capture_root_override or self.settings.capture_conversation_examples_path
+        capture_root = capture_root_override or self.settings.log_config.capture_conversation_examples_path
         root = Path(capture_root)
         safe_trace_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", trace_name).strip("._") or "generation"
         filename = f"{safe_trace_name}_{uuid4().hex}.json"
@@ -251,6 +276,142 @@ class InferenceProvider(ABC):
             return None
         stripped = value.strip()
         return stripped or None
+
+    @staticmethod
+    def _normalize_optional_positive_int(value: Any) -> int | None:
+        if value is None:
+            return None
+        if not isinstance(value, int) or value <= 0:
+            raise ValueError("max_history_messages must be a positive integer when provided.")
+        return value
+
+    def _prepare_payload_for_conversation(
+        self,
+        payload: dict[str, Any],
+    ) -> tuple[dict[str, Any], _ConversationRequestState | None]:
+        conversation_id = self._normalize_optional_str(payload.get("conversation_id"))
+        if conversation_id is None:
+            return payload, None
+
+        user_message = self._normalize_optional_str(payload.get("user_message"))
+        if user_message is None:
+            raise ValueError("user_message is required when conversation_id is provided.")
+
+        max_history_messages = self._normalize_optional_positive_int(payload.get("max_history_messages"))
+
+        if bool(payload.get("reset_conversation")):
+            self.conversation_store.reset(conversation_id)
+
+        history = self.conversation_store.get_messages(conversation_id)
+        working_input = self._build_conversation_input(
+            history=history,
+            system_prompt=payload.get("system_prompt"),
+            user_message=user_message,
+            max_history_messages=max_history_messages,
+        )
+
+        user_name = self._normalize_optional_str(payload.get("user_name"))
+        prepared_payload = dict(payload)
+        prepared_payload["common_input"] = working_input
+        return (
+            prepared_payload,
+            _ConversationRequestState(
+                conversation_id=conversation_id,
+                common_input=working_input,
+                user_message=text_message(role="user", text=user_message),
+                user_name=user_name,
+                max_history_messages=max_history_messages,
+            ),
+        )
+
+    def _build_conversation_input(
+        self,
+        *,
+        history: list[ConversationMessage],
+        system_prompt: Any,
+        user_message: str,
+        max_history_messages: int | None,
+    ) -> list[ConversationMessage]:
+        working_input: list[ConversationMessage] = [
+            {
+                "role": message["role"],
+                "content": [dict(content_item) for content_item in message.get("content", [])],
+            }
+            for message in history
+        ]
+
+        if isinstance(system_prompt, str) and system_prompt.strip():
+            system_message = text_message(role="system", text=system_prompt)
+            if working_input and working_input[0]["role"] == "system":
+                working_input[0] = system_message
+            else:
+                working_input.insert(0, system_message)
+
+        working_input.append(text_message(role="user", text=user_message))
+        if max_history_messages is None:
+            return working_input
+        return self._cap_messages(working_input, max_history_messages)
+
+    def _persist_conversation_state(
+        self,
+        *,
+        conversation_state: _ConversationRequestState,
+        parsed_output: BaseModel,
+    ) -> None:
+        assistant_text = self._extract_assistant_text(parsed_output)
+        assistant_message = text_message(role="assistant", text=assistant_text)
+        self.conversation_store.append_turn(
+            conversation_id=conversation_state.conversation_id,
+            user_message=conversation_state.user_message,
+            assistant_message=assistant_message,
+            user_name=conversation_state.user_name,
+            max_messages=conversation_state.max_history_messages,
+        )
+
+    @staticmethod
+    def _extract_assistant_text(parsed_output: BaseModel) -> str:
+        direct_text = getattr(parsed_output, "text", None)
+        if isinstance(direct_text, str) and direct_text.strip():
+            return direct_text.strip()
+
+        dumped = parsed_output.model_dump(mode="json")
+        if isinstance(dumped, dict):
+            dict_text = dumped.get("text")
+            if isinstance(dict_text, str) and dict_text.strip():
+                return dict_text.strip()
+        return json.dumps(dumped, ensure_ascii=True, separators=(",", ":"))
+
+    @staticmethod
+    def _cap_messages(messages: list[ConversationMessage], limit: int) -> list[ConversationMessage]:
+        if len(messages) <= limit:
+            return messages
+        has_system = bool(messages) and messages[0].get("role") == "system"
+        if not has_system:
+            return messages[-limit:]
+        if limit <= 1:
+            return [messages[0]]
+        return [messages[0], *messages[-(limit - 1) :]]
+
+    def _build_conversation_store_from_settings(self) -> ConversationStore:
+        store_config = self.settings.conversation_store_config
+        if store_config.type == ConversationStoreType.LRU:
+            return InMemoryLRUConversationStore(
+                max_conversations=store_config.max_conversations,
+                max_messages_per_conversation=store_config.max_messages_per_conversation,
+            )
+        if store_config.type == ConversationStoreType.ZEP_CLOUD:
+            return ZepCloudConversationStore(
+                api_key=store_config.api_key,
+                thread_id=store_config.thread_id,
+                structure=store_config.zep_structure,
+            )
+        if store_config.type == ConversationStoreType.REME:
+            return ReMeConversationStore(
+                structure=store_config.reme_structure,
+                max_conversations=store_config.max_conversations,
+                max_messages_per_conversation=store_config.max_messages_per_conversation,
+            )
+        raise ValueError(f"Unsupported conversation_store_type: {store_config.type!r}")
 
     async def close(self) -> None:
         """Close provider resources when needed."""

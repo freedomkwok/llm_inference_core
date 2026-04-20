@@ -4,7 +4,24 @@ from llm_inference_core.chain_observability import (
     read_langfuse_trace_context_from_env,
     run_with_langfuse_chain_trace,
 )
-from llm_inference_core.config import InferenceCoreSettings
+from llm_inference_core.config import (
+    InferenceConfig,
+    InferenceCoreSettings,
+    LangfuseConfig,
+    LogConfig,
+    PromptLabelConfig,
+)
+from llm_inference_core.conversation_store import (
+    ConversationMessage,
+    ConversationStoreConfig,
+    ConversationStoreType,
+    ConversationStore,
+    InMemoryLRUConversationStore,
+    ReMeConversationStore,
+    ReMeStructureConfig,
+    ZepCloudConversationStore,
+    ZepStructureConfig,
+)
 from llm_inference_core.observability import run_with_langfuse_trace
 from llm_inference_core.provider_factory import InferenceProviderFactory
 from llm_inference_core.project_context import ProjectContext
@@ -27,12 +44,25 @@ from llm_inference_core.providers.chatgpt_client import ChatGPTClient, FreeformO
 
 __all__ = [
     "ChatGPTClient",
+    "ConversationMessage",
+    "ConversationStoreConfig",
+    "ConversationStoreType",
+    "ConversationStore",
     "DefaultPromptRetrievalPolicy",
     "FilePromptProvider",
     "FallbackPromptProvider",
     "FreeformOutput",
     "LangfuseTraceContext",
     "InferenceCoreSettings",
+    "InferenceConfig",
+    "InMemoryLRUConversationStore",
+    "LangfuseConfig",
+    "LogConfig",
+    "ReMeConversationStore",
+    "PromptLabelConfig",
+    "ReMeStructureConfig",
+    "ZepCloudConversationStore",
+    "ZepStructureConfig",
     "InferenceProviderFactory",
     "LangfusePromptProvider",
     "ProjectContext",

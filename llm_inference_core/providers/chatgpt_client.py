@@ -7,6 +7,7 @@ from openai import AsyncOpenAI
 from pydantic import BaseModel
 
 from llm_inference_core.config import InferenceCoreSettings
+from llm_inference_core.conversation_store import ConversationStore
 from llm_inference_core.project_context import ProjectContext
 from llm_inference_core.providers.base import InferenceProvider
 from llm_inference_core.providers.utils.chatgpt_utils import openai_retry
@@ -32,6 +33,7 @@ class ChatGPTClient(InferenceProvider):
         langfuse: Any = None,
         settings: InferenceCoreSettings | None = None,
         project_context: ProjectContext | None = None,
+        conversation_store: ConversationStore | None = None,
         client: AsyncOpenAI | None = None,
         **_: Any,
     ) -> None:
@@ -40,15 +42,19 @@ class ChatGPTClient(InferenceProvider):
             langfuse=langfuse,
             settings=settings,
             project_context=project_context,
+            conversation_store=conversation_store,
         )
-        api_key = self.settings.openai_api_key or None
-        self.client = client or AsyncOpenAI(api_key=api_key, base_url=self.settings.openai_base_url or "https://api.openai.com/v1")
+        api_key = self.settings.inference_config.openai_api_key or None
+        self.client = client or AsyncOpenAI(
+            api_key=api_key,
+            base_url=self.settings.inference_config.openai_base_url or "https://api.openai.com/v1",
+        )
 
     def format_request(
         self,
         payload: dict[str, Any],
     ) -> tuple[str, list[dict[str, Any]], type[BaseModel] | None, dict[str, Any]]:
-        model_name = str(payload.get("model_name") or self.settings.openai_model)
+        model_name = str(payload.get("model_name") or self.settings.inference_config.openai_model)
         model_parameters = normalize_model_parameters(payload.get("model_parameters") or {})
 
         raw_output_format = payload.get("output_format")
