@@ -1,9 +1,3 @@
-from llm_inference_core.chain_observability import (
-    LangfuseTraceContext,
-    extract_langfuse_trace_context,
-    read_langfuse_trace_context_from_env,
-    run_with_langfuse_chain_trace,
-)
 from llm_inference_core.config import (
     InferenceConfig,
     InferenceCoreSettings,
@@ -52,7 +46,6 @@ __all__ = [
     "FilePromptProvider",
     "FallbackPromptProvider",
     "FreeformOutput",
-    "LangfuseTraceContext",
     "InferenceCoreSettings",
     "InferenceConfig",
     "InMemoryLRUConversationStore",
@@ -73,8 +66,5 @@ __all__ = [
     "invalidate_langfuse_prompt_cache",
     "is_prompt_versioning",
     "make_prompt_provider",
-    "extract_langfuse_trace_context",
-    "read_langfuse_trace_context_from_env",
-    "run_with_langfuse_chain_trace",
     "run_with_langfuse_trace",
 ]

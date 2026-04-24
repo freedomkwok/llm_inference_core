@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any
 
 from openai import AsyncOpenAI
 from pydantic import BaseModel
+from pydantic import Field
 
 from llm_inference_core.config import InferenceCoreSettings
 from llm_inference_core.conversation_store import ConversationStore
@@ -21,7 +23,8 @@ logger = logging.getLogger(__name__)
 
 
 class FreeformOutput(BaseModel):
-    text: str
+    text: str = ""
+    tool_calls: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class ChatGPTClient(InferenceProvider):
@@ -53,9 +56,15 @@ class ChatGPTClient(InferenceProvider):
     def format_request(
         self,
         payload: dict[str, Any],
-    ) -> tuple[str, list[dict[str, Any]], type[BaseModel] | None, dict[str, Any]]:
+    ) -> tuple[str, list[dict[str, Any]], type[BaseModel] | None, dict[str, Any], list[dict[str, Any]]]:
         model_name = str(payload.get("model_name") or self.settings.inference_config.openai_model)
         model_parameters = normalize_model_parameters(payload.get("model_parameters") or {})
+        raw_tools = payload.get("tools")
+        tools: list[dict[str, Any]]
+        if isinstance(raw_tools, list):
+            tools = [item for item in raw_tools if isinstance(item, dict)]
+        else:
+            tools = []
 
         raw_output_format = payload.get("output_format")
         if raw_output_format is None:
@@ -78,7 +87,7 @@ class ChatGPTClient(InferenceProvider):
         if not common_input:
             raise ValueError("No valid conversation input found for OpenAI request.")
 
-        return model_name, common_input, output_format, model_parameters
+        return model_name, common_input, output_format, model_parameters, tools
 
     @openai_retry(logger)
     async def _run_provider_infer_with_response(
@@ -88,23 +97,31 @@ class ChatGPTClient(InferenceProvider):
         common_input: list[dict[str, Any]],
         output_format: type[BaseModel] | None,
         model_parameters: dict[str, Any],
+        tools: list[dict[str, Any]],
     ) -> tuple[BaseModel, Any]:
+        request_kwargs: dict[str, Any] = {
+            "model": model_name,
+            "instructions": "",
+            "input": common_input,
+            **model_parameters,
+        }
+        if tools:
+            request_kwargs["tools"] = tools
+
         if output_format is None:
-            response = await self.client.responses.create(
-                model=model_name,
-                instructions="",
-                input=common_input,
-                **model_parameters,
+            response = await self.client.responses.create(**request_kwargs)
+            parsed: BaseModel = FreeformOutput.model_validate(
+                {
+                    "text": response.output_text or "",
+                    "tool_calls": self._extract_tool_calls(response),
+                }
             )
-            parsed: BaseModel = FreeformOutput.model_validate({"text": response.output_text})
             return parsed, response
 
+        parse_kwargs = dict(request_kwargs)
+        parse_kwargs["text_format"] = output_format
         response = await self.client.responses.parse(
-            model=model_name,
-            instructions="",
-            text_format=output_format,
-            input=common_input,
-            **model_parameters,
+            **parse_kwargs,
         )
         parsed = response.output_parsed
         if parsed is None:
@@ -116,3 +133,37 @@ class ChatGPTClient(InferenceProvider):
 
     async def close(self) -> None:
         await self.client.close()
+
+    @staticmethod
+    def _extract_tool_calls(response: Any) -> list[dict[str, Any]]:
+        output_items = getattr(response, "output", None)
+        if not isinstance(output_items, list):
+            return []
+        tool_calls: list[dict[str, Any]] = []
+        for item in output_items:
+            item_type = getattr(item, "type", None)
+            if item_type != "function_call":
+                continue
+            name = getattr(item, "name", None)
+            if not isinstance(name, str) or not name:
+                continue
+            call_id = getattr(item, "call_id", None) or getattr(item, "id", None)
+            arguments_raw = getattr(item, "arguments", None)
+            arguments: dict[str, Any] = {}
+            if isinstance(arguments_raw, str) and arguments_raw.strip():
+                try:
+                    parsed_arguments = json.loads(arguments_raw)
+                except json.JSONDecodeError:
+                    parsed_arguments = {}
+                if isinstance(parsed_arguments, dict):
+                    arguments = parsed_arguments
+            elif isinstance(arguments_raw, dict):
+                arguments = arguments_raw
+            tool_calls.append(
+                {
+                    "id": call_id,
+                    "name": name,
+                    "arguments": arguments,
+                }
+            )
+        return tool_calls

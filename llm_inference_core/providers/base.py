@@ -66,7 +66,7 @@ class InferenceProvider(ABC):
     def format_request(
         self,
         payload: dict[str, Any],
-    ) -> tuple[str, list[dict[str, Any]], type[BaseModel] | None, dict[str, Any]]:
+    ) -> tuple[str, list[dict[str, Any]], type[BaseModel] | None, dict[str, Any], list[dict[str, Any]]]:
         """Normalize provider input to model, messages, format, and params."""
 
     @abstractmethod
@@ -77,24 +77,25 @@ class InferenceProvider(ABC):
         common_input: list[dict[str, Any]],
         output_format: type[BaseModel] | None,
         model_parameters: dict[str, Any],
+        tools: list[dict[str, Any]],
     ) -> tuple[BaseModel, Any]:
         """Run provider inference and return (parsed_output, provider_response)."""
 
     async def infer(self, payload: dict[str, Any]) -> BaseModel:
         prepared_payload, conversation_state = self._prepare_payload_for_conversation(payload)
-        model_name, common_input, output_format, model_parameters = self.format_request(prepared_payload)
+        model_name, common_input, output_format, model_parameters, tools = self.format_request(prepared_payload)
+        trace_input = self._build_generation_trace_input(
+            common_input=common_input,
+            tools=tools,
+            model_name=model_name,
+            model_parameters=model_parameters,
+        )
         resolved_trace_name = str(payload.get("trace_name") or "generation")
         langfuse_type = str(payload.get("langfuse_type") or "generation")
         trace_id = self._normalize_optional_str(payload.get("trace_id"))
         parent_span_id = self._normalize_optional_str(
             payload.get("parent_span_id") or payload.get("parent_observation_id")
         )
-        capture_examples_enabled = bool(
-            payload.get("capture_examples", self.settings.log_config.example_capture_inputs)
-        )
-        capture_root_override = payload.get("capture_conversation_examples_path")
-        capture_target_path: Path | None = None
-
         incoming_metadata_raw = payload.get("metadata")
         incoming_metadata = incoming_metadata_raw if isinstance(incoming_metadata_raw, dict) else {}
         sanitized_request_metadata = self._sanitize_metadata(incoming_metadata)
@@ -106,21 +107,6 @@ class InferenceProvider(ABC):
         if self.project_context is not None:
             metadata.update(self.project_context.trace_metadata())
         metadata = self._sanitize_metadata({k: v for k, v in metadata.items() if v not in (None, "")})
-
-        if capture_examples_enabled:
-            capture_target_path = self._build_capture_target_path(
-                trace_name=resolved_trace_name,
-                capture_root_override=capture_root_override,
-            )
-            await self._capture_conversation_example(
-                trace_name=resolved_trace_name,
-                model_name=model_name,
-                common_input=common_input,
-                common_output=None,
-                model_parameters=model_parameters,
-                output_format=output_format,
-                target_path=capture_target_path,
-            )
 
         def _on_trace_success(run_result: Any, observation: Any) -> None:
             parsed, response = run_result
@@ -139,36 +125,44 @@ class InferenceProvider(ABC):
             langfuse=self.langfuse,
             langfuse_type=langfuse_type,
             trace_name=resolved_trace_name,
-            trace_input=common_input,
+            trace_input=trace_input,
             runner=lambda: self._run_provider_infer_with_response(
                 model_name=model_name,
                 common_input=common_input,
                 output_format=output_format,
                 model_parameters=model_parameters,
+                tools=tools,
             ),
             metadata=metadata,
             model_name=model_name,
             trace_id=trace_id,
             parent_span_id=parent_span_id,
             on_success=_on_trace_success,
-            flush_on_exit=True,
         )
 
         parsed, _ = result
         if conversation_state is not None:
             self._persist_conversation_state(conversation_state=conversation_state, parsed_output=parsed)
             
-        if capture_examples_enabled and capture_target_path is not None:
-            await self._capture_conversation_example(
-                trace_name=resolved_trace_name,
-                model_name=model_name,
-                common_input=common_input,
-                common_output=self._serialize_capture_output(parsed),
-                model_parameters=model_parameters,
-                output_format=output_format,
-                target_path=capture_target_path,
-            )
         return parsed
+
+    def _build_generation_trace_input(
+        self,
+        *,
+        common_input: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        model_name: str,
+        model_parameters: dict[str, Any],
+    ) -> dict[str, Any]:
+        trace_payload: dict[str, Any] = {
+            "input": common_input,
+            "model": model_name,
+        }
+        if model_parameters:
+            trace_payload["model_parameters"] = self._sanitize_metadata(dict(model_parameters))
+        if tools:
+            trace_payload["tools"] = self._sanitize_metadata({"tools": tools}).get("tools", [])
+        return trace_payload
 
     def _extract_usage(self, response: Any) -> dict[str, int] | None:
         del response
