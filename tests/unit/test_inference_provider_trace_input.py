@@ -12,6 +12,11 @@ class _FakeParsedOutput(BaseModel):
     text: str
 
 
+class _FakeParsedToolCallOutput(BaseModel):
+    text: str = ""
+    tool_calls: list[dict[str, Any]]
+
+
 class _FakeObservation:
     def __init__(self, *, start_kwargs: dict[str, Any]) -> None:
         self.start_kwargs = start_kwargs
@@ -47,9 +52,10 @@ class _FakeLangfuse:
 
 
 class _TracePayloadProvider(InferenceProvider):
-    def __init__(self, *, langfuse: Any = None) -> None:
+    def __init__(self, *, langfuse: Any = None, parsed_output: BaseModel | None = None) -> None:
         super().__init__(provider_name="fake", langfuse=langfuse)
         self.calls: list[dict[str, Any]] = []
+        self.parsed_output = parsed_output or _FakeParsedOutput(text="ok")
 
     def format_request(
         self,
@@ -81,10 +87,10 @@ class _TracePayloadProvider(InferenceProvider):
                 "tools": tools,
             }
         )
-        return _FakeParsedOutput(text="ok"), object()
+        return self.parsed_output, object()
 
 
-def test_infer_trace_input_records_tools_with_sanitization() -> None:
+def test_infer_trace_input_records_compact_tools_with_sanitization() -> None:
     fake_langfuse = _FakeLangfuse()
     provider = _TracePayloadProvider(langfuse=fake_langfuse)
     payload = {
@@ -97,7 +103,7 @@ def test_infer_trace_input_records_tools_with_sanitization() -> None:
         "tools": [
             {
                 "type": "function",
-                "name": "search_skill_nodes",
+                "name": "search_nodes",
                 "description": "Search skill nodes by semantic intent",
                 "metadata": {"authorization": "Bearer secret-token"},
             }
@@ -114,14 +120,51 @@ def test_infer_trace_input_records_tools_with_sanitization() -> None:
     assert trace_input["model"] == "gpt-5.4"
     assert trace_input["model_parameters"]["temperature"] == 0.2
     assert trace_input["model_parameters"]["api_key"] == "[REDACTED]"
-    assert trace_input["tools"][0]["name"] == "search_skill_nodes"
-    assert trace_input["tools"][0]["metadata"]["authorization"] == "[REDACTED]"
+    assert trace_input["tools"][0]["name"] == "search_nodes"
+    assert trace_input["tools"][0]["type"] == "function"
+    assert "description" not in trace_input["tools"][0]
+    assert "metadata" not in trace_input["tools"][0]
     assert started["trace_context"] == {"trace_id": "trace-123", "parent_span_id": "span-123"}
+    updates = fake_langfuse.observations[0].updates
+    assert updates[0]["output"] == {"text": "ok"}
 
     assert len(provider.calls) == 1
     runtime_call = provider.calls[0]
     assert runtime_call["model_parameters"]["api_key"] == "super-secret"
     assert runtime_call["tools"][0]["metadata"]["authorization"] == "Bearer secret-token"
+
+
+def test_infer_trace_output_compacts_tool_calls_to_status_fields() -> None:
+    fake_langfuse = _FakeLangfuse()
+    provider = _TracePayloadProvider(
+        langfuse=fake_langfuse,
+        parsed_output=_FakeParsedToolCallOutput(
+            text="",
+            tool_calls=[
+                {
+                    "id": "call_123",
+                    "name": "search_nodes",
+                    "arguments": {"query": "payments"},
+                }
+            ],
+        ),
+    )
+    payload = {
+        "trace_name": "generation_tool_call_status",
+        "model_name": "gpt-5.4",
+        "common_input": [{"role": "user", "content": [{"type": "input_text", "text": "route this"}]}],
+        "tools": [
+            {"type": "function", "name": "search_nodes", "parameters": {"type": "object"}},
+            {"type": "function", "name": "search_edges", "parameters": {"type": "object"}},
+        ],
+    }
+
+    asyncio.run(provider.infer(payload))
+
+    updates = fake_langfuse.observations[0].updates
+    assert updates[0]["output"]["tool_calls"] == [{"name": "search_nodes", "id": "call_123"}]
+    assert "arguments" not in updates[0]["output"]["tool_calls"][0]
+    assert updates[0]["output"]["text"] == ""
 
 
 def test_infer_trace_input_omits_tools_when_not_provided() -> None:

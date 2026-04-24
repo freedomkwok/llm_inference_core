@@ -110,7 +110,7 @@ class InferenceProvider(ABC):
 
         def _on_trace_success(run_result: Any, observation: Any) -> None:
             parsed, response = run_result
-            observation.update(output=parsed.model_dump(mode="json"))
+            observation.update(output=self._build_generation_trace_output(parsed))
             usage = self._extract_usage(response)
             if usage:
                 observation.update(usage_details=usage)
@@ -161,8 +161,62 @@ class InferenceProvider(ABC):
         if model_parameters:
             trace_payload["model_parameters"] = self._sanitize_metadata(dict(model_parameters))
         if tools:
-            trace_payload["tools"] = self._sanitize_metadata({"tools": tools}).get("tools", [])
+            trace_payload["tools"] = self._build_generation_trace_tools(tools)
         return trace_payload
+
+    @staticmethod
+    def _build_generation_trace_tools(tools: list[dict[str, Any]]) -> list[dict[str, str]]:
+        trace_tools: list[dict[str, str]] = []
+        for tool in tools:
+            if not isinstance(tool, dict):
+                continue
+            raw_name = tool.get("name")
+            if not isinstance(raw_name, str):
+                continue
+            name = raw_name.strip()
+            if not name:
+                continue
+            trace_tool: dict[str, str] = {"name": name}
+            raw_type = tool.get("type")
+            if isinstance(raw_type, str) and raw_type.strip():
+                trace_tool["type"] = raw_type.strip()
+            trace_tools.append(trace_tool)
+        return trace_tools
+
+    @staticmethod
+    def _build_generation_trace_output(parsed: BaseModel) -> dict[str, Any]:
+        payload = parsed.model_dump(mode="json")
+        if not isinstance(payload, dict):
+            return {"value": str(payload)}
+
+        trace_output: dict[str, Any] = {}
+        text = payload.get("text")
+        if isinstance(text, str):
+            trace_output["text"] = text
+
+        raw_tool_calls = payload.get("tool_calls")
+        if isinstance(raw_tool_calls, list):
+            compact_tool_calls: list[dict[str, str]] = []
+            for item in raw_tool_calls:
+                if not isinstance(item, dict):
+                    continue
+                raw_name = item.get("name")
+                if not isinstance(raw_name, str):
+                    continue
+                name = raw_name.strip()
+                if not name:
+                    continue
+                compact_item: dict[str, str] = {"name": name}
+                raw_id = item.get("id")
+                if isinstance(raw_id, str) and raw_id.strip():
+                    compact_item["id"] = raw_id.strip()
+                compact_tool_calls.append(compact_item)
+            if compact_tool_calls:
+                trace_output["tool_calls"] = compact_tool_calls
+
+        if trace_output:
+            return trace_output
+        return payload
 
     def _extract_usage(self, response: Any) -> dict[str, int] | None:
         del response

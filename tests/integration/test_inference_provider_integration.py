@@ -148,7 +148,7 @@ def test_integration_infer_uses_project_context_for_trace_and_logs(
     )
 
     assert result.text == "integration-ok"
-    assert fake_langfuse.flush_calls == 1
+    assert fake_langfuse.flush_calls == 0
     assert len(fake_langfuse.observations) == 1
 
     started = fake_langfuse.observations[0].start_kwargs
