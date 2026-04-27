@@ -56,7 +56,14 @@ class ChatGPTClient(InferenceProvider):
     def format_request(
         self,
         payload: dict[str, Any],
-    ) -> tuple[str, list[dict[str, Any]], type[BaseModel] | None, dict[str, Any], list[dict[str, Any]]]:
+    ) -> tuple[
+        str,
+        list[dict[str, Any]],
+        type[BaseModel] | None,
+        dict[str, Any],
+        list[dict[str, Any]],
+        str | None,
+    ]:
         model_name = str(payload.get("model_name") or self.settings.inference_config.openai_model)
         model_parameters = normalize_model_parameters(payload.get("model_parameters") or {})
         raw_tools = payload.get("tools")
@@ -87,7 +94,12 @@ class ChatGPTClient(InferenceProvider):
         if not common_input:
             raise ValueError("No valid conversation input found for OpenAI request.")
 
-        return model_name, common_input, output_format, model_parameters, tools
+        raw_instructions = payload.get("instructions")
+        instructions = raw_instructions.strip() if isinstance(raw_instructions, str) else None
+        if instructions == "":
+            instructions = None
+
+        return model_name, common_input, output_format, model_parameters, tools, instructions
 
     @openai_retry(logger)
     async def _run_provider_infer_with_response(
@@ -98,13 +110,15 @@ class ChatGPTClient(InferenceProvider):
         output_format: type[BaseModel] | None,
         model_parameters: dict[str, Any],
         tools: list[dict[str, Any]],
+        instructions: str | None,
     ) -> tuple[BaseModel, Any]:
         request_kwargs: dict[str, Any] = {
             "model": model_name,
-            "instructions": "",
             "input": common_input,
             **model_parameters,
         }
+        if instructions is not None:
+            request_kwargs["instructions"] = instructions
         if tools:
             request_kwargs["tools"] = tools
 

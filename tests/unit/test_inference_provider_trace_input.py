@@ -60,13 +60,21 @@ class _TracePayloadProvider(InferenceProvider):
     def format_request(
         self,
         payload: dict[str, Any],
-    ) -> tuple[str, list[dict[str, Any]], type[BaseModel] | None, dict[str, Any], list[dict[str, Any]]]:
+    ) -> tuple[
+        str,
+        list[dict[str, Any]],
+        type[BaseModel] | None,
+        dict[str, Any],
+        list[dict[str, Any]],
+        str | None,
+    ]:
         return (
             str(payload.get("model_name") or "gpt-test"),
             list(payload.get("common_input") or []),
             None,
             dict(payload.get("model_parameters") or {}),
             [item for item in payload.get("tools", []) if isinstance(item, dict)],
+            payload.get("instructions") if isinstance(payload.get("instructions"), str) else None,
         )
 
     async def _run_provider_infer_with_response(
@@ -77,6 +85,7 @@ class _TracePayloadProvider(InferenceProvider):
         output_format: type[BaseModel] | None,
         model_parameters: dict[str, Any],
         tools: list[dict[str, Any]],
+        instructions: str | None,
     ) -> tuple[BaseModel, Any]:
         self.calls.append(
             {
@@ -85,6 +94,7 @@ class _TracePayloadProvider(InferenceProvider):
                 "output_format": output_format,
                 "model_parameters": model_parameters,
                 "tools": tools,
+                "instructions": instructions,
             }
         )
         return self.parsed_output, object()
@@ -97,6 +107,7 @@ def test_infer_trace_input_records_compact_tools_with_sanitization() -> None:
         "trace_name": "generation_with_tools",
         "trace_id": "trace-123",
         "parent_span_id": "span-123",
+        "instructions": "Classify the request before tool usage.",
         "model_name": "gpt-5.4",
         "common_input": [{"role": "user", "content": [{"type": "input_text", "text": "route this"}]}],
         "model_parameters": {"temperature": 0.2, "api_key": "super-secret"},
@@ -115,15 +126,14 @@ def test_infer_trace_input_records_compact_tools_with_sanitization() -> None:
     assert result.text == "ok"
     assert len(fake_langfuse.observations) == 1
     started = fake_langfuse.observations[0].start_kwargs
-    trace_input = started["input"]
-    assert trace_input["input"] == payload["common_input"]
-    assert trace_input["model"] == "gpt-5.4"
-    assert trace_input["model_parameters"]["temperature"] == 0.2
-    assert trace_input["model_parameters"]["api_key"] == "[REDACTED]"
-    assert trace_input["tools"][0]["name"] == "search_nodes"
-    assert trace_input["tools"][0]["type"] == "function"
-    assert "description" not in trace_input["tools"][0]
-    assert "metadata" not in trace_input["tools"][0]
+    assert started["input"] == payload["common_input"]
+    assert started["metadata"]["model_name"] == "gpt-5.4"
+    assert started["metadata"]["model_parameters"]["temperature"] == 0.2
+    assert started["metadata"]["model_parameters"]["api_key"] == "[REDACTED]"
+    assert started["metadata"]["tools"][0]["name"] == "search_nodes"
+    assert started["metadata"]["tools"][0]["type"] == "function"
+    assert "description" not in started["metadata"]["tools"][0]
+    assert "metadata" not in started["metadata"]["tools"][0]
     assert started["trace_context"] == {"trace_id": "trace-123", "parent_span_id": "span-123"}
     updates = fake_langfuse.observations[0].updates
     assert updates[0]["output"] == {"text": "ok"}
@@ -132,9 +142,10 @@ def test_infer_trace_input_records_compact_tools_with_sanitization() -> None:
     runtime_call = provider.calls[0]
     assert runtime_call["model_parameters"]["api_key"] == "super-secret"
     assert runtime_call["tools"][0]["metadata"]["authorization"] == "Bearer secret-token"
+    assert runtime_call["instructions"] == "Classify the request before tool usage."
 
 
-def test_infer_trace_output_compacts_tool_calls_to_status_fields() -> None:
+def test_infer_trace_output_keeps_tool_call_arguments() -> None:
     fake_langfuse = _FakeLangfuse()
     provider = _TracePayloadProvider(
         langfuse=fake_langfuse,
@@ -162,8 +173,9 @@ def test_infer_trace_output_compacts_tool_calls_to_status_fields() -> None:
     asyncio.run(provider.infer(payload))
 
     updates = fake_langfuse.observations[0].updates
-    assert updates[0]["output"]["tool_calls"] == [{"name": "search_nodes", "id": "call_123"}]
-    assert "arguments" not in updates[0]["output"]["tool_calls"][0]
+    assert updates[0]["output"]["tool_calls"] == [
+        {"name": "search_nodes", "id": "call_123", "arguments": {"query": "payments"}}
+    ]
     assert updates[0]["output"]["text"] == ""
 
 
@@ -180,8 +192,7 @@ def test_infer_trace_input_omits_tools_when_not_provided() -> None:
     asyncio.run(provider.infer(payload))
 
     started = fake_langfuse.observations[0].start_kwargs
-    trace_input = started["input"]
-    assert trace_input["model"] == "gpt-4.1-mini"
-    assert trace_input["input"] == payload["common_input"]
-    assert trace_input["model_parameters"]["temperature"] == 0.1
-    assert "tools" not in trace_input
+    assert started["input"] == payload["common_input"]
+    assert started["metadata"]["model_name"] == "gpt-4.1-mini"
+    assert started["metadata"]["model_parameters"]["temperature"] == 0.1
+    assert "tools" not in started["metadata"]

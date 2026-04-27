@@ -139,6 +139,7 @@ def test_integration_infer_uses_project_context_for_trace_and_logs(
         provider.infer(
             {
                 "trace_name": "integration_generation",
+                "instructions": "You are concise.",
                 "system_prompt": "You are concise.",
                 "inputs": [{"type": "text", "content": "hi"}],
                 "model_parameters": {"temperature": 0.2},
@@ -161,6 +162,7 @@ def test_integration_infer_uses_project_context_for_trace_and_logs(
     assert updates
     assert updates[-1]["usage_details"]["total"] == 17
     assert "project=shared-backend-a model usage tokens total=17" in caplog.text
+    assert fake_openai_client.responses.calls[0]["instructions"] == "You are concise."
 
 
 def test_integration_infer_append_only_conversation_id_mode() -> None:

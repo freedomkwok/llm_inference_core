@@ -66,7 +66,14 @@ class InferenceProvider(ABC):
     def format_request(
         self,
         payload: dict[str, Any],
-    ) -> tuple[str, list[dict[str, Any]], type[BaseModel] | None, dict[str, Any], list[dict[str, Any]]]:
+    ) -> tuple[
+        str,
+        list[dict[str, Any]],
+        type[BaseModel] | None,
+        dict[str, Any],
+        list[dict[str, Any]],
+        str | None,
+    ]:
         """Normalize provider input to model, messages, format, and params."""
 
     @abstractmethod
@@ -78,18 +85,21 @@ class InferenceProvider(ABC):
         output_format: type[BaseModel] | None,
         model_parameters: dict[str, Any],
         tools: list[dict[str, Any]],
+        instructions: str | None,
     ) -> tuple[BaseModel, Any]:
         """Run provider inference and return (parsed_output, provider_response)."""
 
     async def infer(self, payload: dict[str, Any]) -> BaseModel:
         prepared_payload, conversation_state = self._prepare_payload_for_conversation(payload)
-        model_name, common_input, output_format, model_parameters, tools = self.format_request(prepared_payload)
-        trace_input = self._build_generation_trace_input(
-            common_input=common_input,
-            tools=tools,
-            model_name=model_name,
-            model_parameters=model_parameters,
-        )
+        (
+            model_name,
+            common_input,
+            output_format,
+            model_parameters,
+            tools,
+            instructions,
+        ) = self.format_request(prepared_payload)
+        trace_input = common_input
         resolved_trace_name = str(payload.get("trace_name") or "generation")
         langfuse_type = str(payload.get("langfuse_type") or "generation")
         trace_id = self._normalize_optional_str(payload.get("trace_id"))
@@ -101,9 +111,12 @@ class InferenceProvider(ABC):
         sanitized_request_metadata = self._sanitize_metadata(incoming_metadata)
         metadata = {
             "provider_name": self.provider_name,
+            "model_name": model_name,
             "model_parameters": model_parameters,
             **sanitized_request_metadata,
         }
+        if tools:
+            metadata["tools"] = self._build_generation_trace_tools(tools)
         if self.project_context is not None:
             metadata.update(self.project_context.trace_metadata())
         metadata = self._sanitize_metadata({k: v for k, v in metadata.items() if v not in (None, "")})
@@ -132,6 +145,7 @@ class InferenceProvider(ABC):
                 output_format=output_format,
                 model_parameters=model_parameters,
                 tools=tools,
+                instructions=instructions,
             ),
             metadata=metadata,
             model_name=model_name,
@@ -145,24 +159,6 @@ class InferenceProvider(ABC):
             self._persist_conversation_state(conversation_state=conversation_state, parsed_output=parsed)
             
         return parsed
-
-    def _build_generation_trace_input(
-        self,
-        *,
-        common_input: list[dict[str, Any]],
-        tools: list[dict[str, Any]],
-        model_name: str,
-        model_parameters: dict[str, Any],
-    ) -> dict[str, Any]:
-        trace_payload: dict[str, Any] = {
-            "input": common_input,
-            "model": model_name,
-        }
-        if model_parameters:
-            trace_payload["model_parameters"] = self._sanitize_metadata(dict(model_parameters))
-        if tools:
-            trace_payload["tools"] = self._build_generation_trace_tools(tools)
-        return trace_payload
 
     @staticmethod
     def _build_generation_trace_tools(tools: list[dict[str, Any]]) -> list[dict[str, str]]:
@@ -196,7 +192,7 @@ class InferenceProvider(ABC):
 
         raw_tool_calls = payload.get("tool_calls")
         if isinstance(raw_tool_calls, list):
-            compact_tool_calls: list[dict[str, str]] = []
+            compact_tool_calls: list[dict[str, Any]] = []
             for item in raw_tool_calls:
                 if not isinstance(item, dict):
                     continue
@@ -206,10 +202,13 @@ class InferenceProvider(ABC):
                 name = raw_name.strip()
                 if not name:
                     continue
-                compact_item: dict[str, str] = {"name": name}
+                compact_item: dict[str, Any] = {"name": name}
                 raw_id = item.get("id")
                 if isinstance(raw_id, str) and raw_id.strip():
                     compact_item["id"] = raw_id.strip()
+                arguments = item.get("arguments")
+                if isinstance(arguments, dict):
+                    compact_item["arguments"] = arguments
                 compact_tool_calls.append(compact_item)
             if compact_tool_calls:
                 trace_output["tool_calls"] = compact_tool_calls
