@@ -1,3 +1,5 @@
+import os
+
 from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -7,11 +9,17 @@ from llm_inference_core.conversation_store.config import (
     ReMeStructureConfig,
 )
 
+DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
+
+
+def _default_openai_base_url() -> str:
+    return os.getenv("OPENAI_BASE_URL") or os.getenv("LLM_BASE_URL") or DEFAULT_OPENAI_BASE_URL
+
 
 class InferenceConfig(BaseModel):
     openai_api_key: str = ""
     openai_model: str = "gpt-4.1-mini"
-    openai_base_url: str = "https://api.openai.com/v1"
+    openai_base_url: str = Field(default_factory=_default_openai_base_url)
     inference_provider: str = "openai"
     inference_project_name: str = "default-project"
 
