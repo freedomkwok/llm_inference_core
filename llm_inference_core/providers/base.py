@@ -99,7 +99,9 @@ class InferenceProvider(ABC):
             tools,
             instructions,
         ) = self.format_request(prepared_payload)
-        trace_input = common_input
+        trace_input = payload.get("langfuse_input")
+        if trace_input is None:
+            trace_input = common_input
         resolved_trace_name = str(payload.get("trace_name") or "generation")
         langfuse_type = str(payload.get("langfuse_type") or "generation")
         trace_id = self._normalize_optional_str(payload.get("trace_id"))

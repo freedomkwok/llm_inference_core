@@ -117,6 +117,12 @@ def extract_usage(response: Any) -> dict[str, int] | None:
     output_tokens = getattr(usage, "output_tokens", None)
     total_tokens = getattr(usage, "total_tokens", None)
     cached_input_tokens = getattr(usage, "cached_input_tokens", None)
+    if cached_input_tokens is None:
+        input_token_details = getattr(usage, "input_tokens_details", None)
+        cached_input_tokens = getattr(input_token_details, "cached_tokens", None)
+    if cached_input_tokens is None:
+        prompt_token_details = getattr(usage, "prompt_tokens_details", None)
+        cached_input_tokens = getattr(prompt_token_details, "cached_tokens", None)
 
     if input_tokens is None:
         input_tokens = getattr(usage, "prompt_tokens", None)

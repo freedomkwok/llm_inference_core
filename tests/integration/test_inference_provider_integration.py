@@ -14,6 +14,7 @@ class _FakeUsage:
     input_tokens = 12
     output_tokens = 5
     total_tokens = 17
+    input_tokens_details = type("InputTokenDetails", (), {"cached_tokens": 7})()
 
 
 class _FakeResponse:
@@ -161,6 +162,7 @@ def test_integration_infer_uses_project_context_for_trace_and_logs(
     updates = fake_langfuse.observations[0].updates
     assert updates
     assert updates[-1]["usage_details"]["total"] == 17
+    assert updates[-1]["usage_details"]["cached_input"] == 7
     assert "project=shared-backend-a model usage tokens total=17" in caplog.text
     assert fake_openai_client.responses.calls[0]["instructions"] == "You are concise."
 

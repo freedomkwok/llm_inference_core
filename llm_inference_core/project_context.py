@@ -65,6 +65,8 @@ def resolve_langfuse_client(
     settings: InferenceCoreSettings,
 ) -> Any | None:
     """Resolve client with precedence: explicit > project_context > settings."""
+    if langfuse is False:
+        return None
     if langfuse is not None:
         return langfuse
 

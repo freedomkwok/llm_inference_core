@@ -179,6 +179,28 @@ def test_infer_trace_output_keeps_tool_call_arguments() -> None:
     assert updates[0]["output"]["text"] == ""
 
 
+def test_infer_trace_input_uses_langfuse_input_override_when_provided() -> None:
+    fake_langfuse = _FakeLangfuse()
+    provider = _TracePayloadProvider(langfuse=fake_langfuse)
+    compact_evidence = {
+        "current": {"spend": "$10.00", "hourly_traffic": '{"hour":"09:00:00","spend":"$1.00"}'},
+        "last_7_days": {"rows": '{"report_date":"2026-07-01","spend":"$5.00"}'},
+        "peer_adsets": '{"adset_id":"654","spend":"$8.00"}',
+    }
+    payload = {
+        "trace_name": "generation_with_override",
+        "model_name": "gpt-5.4",
+        "common_input": [{"role": "user", "content": [{"type": "input_text", "text": "full pretty prompt"}]}],
+        "langfuse_input": compact_evidence,
+    }
+
+    asyncio.run(provider.infer(payload))
+
+    started = fake_langfuse.observations[0].start_kwargs
+    assert started["input"] == compact_evidence
+    assert started["input"] != payload["common_input"]
+
+
 def test_infer_trace_input_omits_tools_when_not_provided() -> None:
     fake_langfuse = _FakeLangfuse()
     provider = _TracePayloadProvider(langfuse=fake_langfuse)
